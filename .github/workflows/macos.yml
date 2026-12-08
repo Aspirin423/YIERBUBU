@@ -22,7 +22,7 @@ jobs:
   build-aarch64:
     name: macOS Apple Silicon (aarch64)
     if: github.event_name == 'push' || github.event.inputs.arch == 'aarch64'
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       ARCH: aarch64
       TARGET: ''
@@ -180,7 +180,7 @@ jobs:
   build-universal:
     name: macOS Universal (Apple Silicon + Intel)
     if: github.event_name == 'push' || github.event.inputs.arch == 'universal'
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       ARCH: universal
       TARGET: universal-apple-darwin
