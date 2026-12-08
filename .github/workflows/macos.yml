@@ -4,14 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       arch:
-        description: '构建架构（打 v* tag 发布时自动构建矩阵全部条目）'
+        description: '构建架构（打 v* tag 发布时自动构建全部）'
         type: choice
         default: aarch64
         options:
           - aarch64   # Apple Silicon：M1 / M2 / M3 / M4 等
           - x64       # Intel Mac
           - universal # 通用二进制，两种芯片都能装
-          - all       # 一次性出全部三种
   push:
     tags:
       - 'v*'
@@ -20,27 +19,172 @@ permissions:
   contents: write
 
 jobs:
-  build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: aarch64
-            runner: macos-15
-            target: ''
-          - arch: x64
-            runner: macos-15-intel
-            target: ''
-          - arch: universal
-            runner: macos-15
-            target: universal-apple-darwin
-    # 手动触发时按所选架构出包；打 tag 发布时构建矩阵全部条目。
-    if: >-
-      github.event_name == 'push' ||
-      github.event.inputs.arch == 'all' ||
-      github.event.inputs.arch == matrix.arch
-    runs-on: ${{ matrix.runner }}
+  build-aarch64:
+    name: macOS Apple Silicon (aarch64)
+    if: github.event_name == 'push' || github.event.inputs.arch == 'aarch64'
+    runs-on: macos-15
+    env:
+      ARCH: aarch64
+      TARGET: ''
+      BUNDLE_DIR: src-tauri/target/release/bundle
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-macos-aarch64
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Validate frontend (TypeScript + Vite)
+        run: npm run build
+
+      - name: Run Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Build macOS .app and .dmg
+        shell: bash
+        run: npm run tauri:build -- --locked
+
+      - name: Collect bundles and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p release-assets
+          assets_dir="$(pwd)/release-assets"
+          dmgs=("$BUNDLE_DIR"/dmg/*.dmg)
+          apps=("$BUNDLE_DIR"/macos/*.app)
+          if (( ${#dmgs[@]} == 0 )); then
+            echo "未找到 DMG 安装镜像：$BUNDLE_DIR/dmg/" >&2
+            exit 1
+          fi
+          cp "${dmgs[@]}" "$assets_dir/"
+          if (( ${#apps[@]} > 0 )); then
+            app_name="$(basename "${apps[0]}")"
+            (cd "$BUNDLE_DIR/macos" && zip -qr "$assets_dir/${app_name}.zip" "$app_name")
+            file "$BUNDLE_DIR/macos/$app_name/Contents/MacOS/"* 2>/dev/null || true
+          fi
+          cd release-assets
+          shasum -a 256 * > "SHA256SUMS-macos-$ARCH.txt"
+          ls -la
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yierbubu-macos-$ARCH
+          path: release-assets/*
+
+      - name: Attach bundles to tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.dmg
+            release-assets/*.app.zip
+            release-assets/SHA256SUMS-*.txt
+
+  build-x64:
+    name: macOS Intel (x64)
+    if: github.event_name == 'push' || github.event.inputs.arch == 'x64'
+    runs-on: macos-15-intel
+    env:
+      ARCH: x64
+      TARGET: ''
+      BUNDLE_DIR: src-tauri/target/release/bundle
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-macos-x64
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Validate frontend (TypeScript + Vite)
+        run: npm run build
+
+      - name: Run Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Build macOS .app and .dmg
+        shell: bash
+        run: npm run tauri:build -- --locked
+
+      - name: Collect bundles and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p release-assets
+          assets_dir="$(pwd)/release-assets"
+          dmgs=("$BUNDLE_DIR"/dmg/*.dmg)
+          apps=("$BUNDLE_DIR"/macos/*.app)
+          if (( ${#dmgs[@]} == 0 )); then
+            echo "未找到 DMG 安装镜像：$BUNDLE_DIR/dmg/" >&2
+            exit 1
+          fi
+          cp "${dmgs[@]}" "$assets_dir/"
+          if (( ${#apps[@]} > 0 )); then
+            app_name="$(basename "${apps[0]}")"
+            (cd "$BUNDLE_DIR/macos" && zip -qr "$assets_dir/${app_name}.zip" "$app_name")
+            file "$BUNDLE_DIR/macos/$app_name/Contents/MacOS/"* 2>/dev/null || true
+          fi
+          cd release-assets
+          shasum -a 256 * > "SHA256SUMS-macos-$ARCH.txt"
+          ls -la
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yierbubu-macos-$ARCH
+          path: release-assets/*
+
+      - name: Attach bundles to tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.dmg
+            release-assets/*.app.zip
+            release-assets/SHA256SUMS-*.txt
+
+  build-universal:
+    name: macOS Universal (Apple Silicon + Intel)
+    if: github.event_name == 'push' || github.event.inputs.arch == 'universal'
+    runs-on: macos-15
+    env:
+      ARCH: universal
+      TARGET: universal-apple-darwin
+      BUNDLE_DIR: src-tauri/target/universal-apple-darwin/release/bundle
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -56,13 +200,12 @@ jobs:
 
       # 通用二进制需要同时链接 aarch64 与 x86_64 的标准库。
       - name: Add universal Rust targets
-        if: matrix.target != ''
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          prefix-key: v1-macos-${{ matrix.arch }}
+          prefix-key: v1-macos-universal
           workspaces: './src-tauri -> target'
 
       - name: Install frontend dependencies
@@ -74,54 +217,37 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
-      - name: Build macOS .app and .dmg
+      - name: Build macOS universal .app and .dmg
         shell: bash
-        run: |
-          set -euo pipefail
-          TARGET_ARGS=""
-          if [ -n "${{ matrix.target }}" ]; then
-            TARGET_ARGS="--target ${{ matrix.target }}"
-          fi
-          npm run tauri:build $TARGET_ARGS -- --locked
+        run: npm run tauri:build -- --target universal-apple-darwin -- --locked
 
       - name: Collect bundles and checksums
         shell: bash
         run: |
           set -euo pipefail
           shopt -s nullglob
-
-          if [ -n "${{ matrix.target }}" ]; then
-            BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
-          else
-            BUNDLE_DIR="src-tauri/target/release/bundle"
-          fi
-
           mkdir -p release-assets
           assets_dir="$(pwd)/release-assets"
           dmgs=("$BUNDLE_DIR"/dmg/*.dmg)
           apps=("$BUNDLE_DIR"/macos/*.app)
-
           if (( ${#dmgs[@]} == 0 )); then
             echo "未找到 DMG 安装镜像：$BUNDLE_DIR/dmg/" >&2
             exit 1
           fi
-
-          # DMG 作为主安装包；.app 额外打包成 zip，便于直接解压使用。
           cp "${dmgs[@]}" "$assets_dir/"
           if (( ${#apps[@]} > 0 )); then
             app_name="$(basename "${apps[0]}")"
             (cd "$BUNDLE_DIR/macos" && zip -qr "$assets_dir/${app_name}.zip" "$app_name")
             file "$BUNDLE_DIR/macos/$app_name/Contents/MacOS/"* 2>/dev/null || true
           fi
-
           cd release-assets
-          shasum -a 256 * > "SHA256SUMS-macos-${{ matrix.arch }}.txt"
+          shasum -a 256 * > "SHA256SUMS-macos-$ARCH.txt"
           ls -la
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yierbubu-macos-${{ matrix.arch }}
+          name: yierbubu-macos-$ARCH
           path: release-assets/*
 
       - name: Attach bundles to tagged release
